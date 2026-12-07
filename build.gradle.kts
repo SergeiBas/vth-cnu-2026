@@ -28,6 +28,7 @@ subprojects {
     tasks.withType<Test> {
         useJUnitPlatform()
         maxHeapSize = "384m"
+        systemProperty("user.timezone", "UTC")
     }
 
     extensions.configure<JavaPluginExtension> {
