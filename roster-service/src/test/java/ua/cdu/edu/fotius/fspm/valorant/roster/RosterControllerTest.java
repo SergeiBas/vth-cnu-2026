@@ -244,8 +244,8 @@ class RosterControllerTest {
         }
 
         @Test
-        @DisplayName("WHEN unarchiving a non-ARCHIVED roster THEN 400 Bad Request")
-        void testUnarchiveNonArchivedRosterReturns400() throws Exception {
+        @DisplayName("WHEN unarchiving a non-ARCHIVED roster THEN 409 Conflict")
+        void testUnarchiveNonArchivedRosterReturns409() throws Exception {
             String token = authToken();
             String rosterId = createRoster(token, "Ascent");
 
@@ -255,7 +255,7 @@ class RosterControllerTest {
                 .header("Authorization", "Bearer " + token);
             var ex = assertThrows(HttpClientResponseException.class,
                     () -> client.toBlocking().exchange(unarchiveReq, String.class));
-            assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+            assertEquals(HttpStatus.CONFLICT, ex.getStatus());
         }
 
         @Test
