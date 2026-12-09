@@ -65,14 +65,14 @@ export async function apiFetch(url, options = {}) {
     }
 }
 
-export function prewarmCloudServices() {
+export function prewarmCloudServices(rosterService = ROSTER_SERVICE, analyticsService = ANALYTICS_SERVICE) {
     // Warmup the cloud services by calling their health endpoints
     // This is a fire-and-forget call, so we don't need to wait for it
-    if (ROSTER_SERVICE && ROSTER_SERVICE !== 'mock') {
-        fetch(`${ROSTER_SERVICE}/health`).catch(() => {});
+    if (rosterService && rosterService !== 'mock') {
+        fetch(`${rosterService}/api/v1/health`).catch(() => {});
     }
-    if (ANALYTICS_SERVICE && ANALYTICS_SERVICE !== 'mock') {
-        fetch(`${ANALYTICS_SERVICE}/health`).catch(() => {});
+    if (analyticsService && analyticsService !== 'mock') {
+        fetch(`${analyticsService}/api/v1/health`).catch(() => {});
     }
 }
 
@@ -353,6 +353,58 @@ export function renderRosterUI(roster, reason = 'unknown') {
         actionsBox.appendChild(btn);
     }
 
+    if (roster._links && roster._links.transfer_captain) {
+        const eligibleMembers = members.filter(member =>
+            typeof member.playerId === 'string'
+            && member.playerId !== roster.captainId
+            && member.roleType !== 'CAPTAIN'
+        );
+        const select = document.createElement('select');
+        select.id = 'captain-transfer-target';
+        select.setAttribute('aria-label', 'New captain');
+        select.className = 'bg-gray-900 border border-gray-700 text-white rounded px-3 py-2 font-mono text-xs';
+
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = 'Select new captain';
+        select.appendChild(placeholder);
+
+        for (const member of eligibleMembers) {
+            const option = document.createElement('option');
+            option.value = member.playerId;
+            option.textContent = member.playerTag || member.playerId;
+            select.appendChild(option);
+        }
+
+        const btn = document.createElement('button');
+        btn.id = 'transfer-captain-btn';
+        btn.type = 'button';
+        btn.className = 'bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-teko text-lg tracking-wider px-4 py-1.5 clip-button uppercase';
+        btn.textContent = 'TRANSFER CAPTAIN';
+        btn.disabled = eligibleMembers.length === 0;
+
+        const feedback = document.createElement('span');
+        feedback.id = 'captain-transfer-feedback';
+        feedback.className = 'w-full text-xs font-mono text-red-300';
+        feedback.setAttribute('role', 'status');
+        feedback.setAttribute('aria-live', 'polite');
+
+        btn.onclick = async () => {
+            feedback.textContent = '';
+            const result = await transferCaptainAction(roster, select.value);
+            if (!result.ok) {
+                const prefix = {
+                    400: 'Request rejected',
+                    403: 'Only the current captain may transfer captaincy',
+                    409: 'Roster state prevents captain transfer'
+                }[result.status] || 'Captain transfer failed';
+                feedback.textContent = `${prefix}${result.status ? ` (HTTP ${result.status})` : ''}: ${result.message}`;
+            }
+        };
+
+        actionsBox.append(select, btn, feedback);
+    }
+
     if (roster._links && roster._links.unlock) {
         const btn = document.createElement('button');
         btn.className = 'bg-amber-600 hover:bg-amber-700 text-white font-teko text-lg tracking-wider px-4 py-1.5 clip-button uppercase';
@@ -367,6 +419,61 @@ export function renderRosterUI(roster, reason = 'unknown') {
         btn.textContent = 'UNARCHIVE ROSTER';
         btn.onclick = () => unarchiveRoster();
         actionsBox.appendChild(btn);
+    }
+}
+
+async function readResponseError(response) {
+    const rawBody = await response.text();
+    if (!rawBody) return `Request returned HTTP ${response.status}`;
+
+    try {
+        const body = JSON.parse(rawBody);
+        return body?._embedded?.errors?.[0]?.message || body?.message || body?.code || rawBody;
+    } catch {
+        return rawBody;
+    }
+}
+
+export async function transferCaptainAction(roster, newCaptainId) {
+    const link = roster?._links?.transfer_captain;
+    if (!link) return { ok: false, status: null, message: 'Transfer link is not available.' };
+    if (!newCaptainId) return { ok: false, status: null, message: 'Select a roster member first.' };
+
+    if (ROSTER_SERVICE === 'mock') {
+        roster.captainId = newCaptainId;
+        roster.members = roster.members.map(member => ({
+            ...member,
+            roleType: member.playerId === newCaptainId ? 'CAPTAIN' : 'PLAYER'
+        }));
+        roster._links = mockServerLinks(roster);
+        renderRosterUI(roster);
+        return { ok: true, status: 200 };
+    }
+
+    const token = localStorage.getItem('jwt_token') || 'mock-jwt-token';
+    try {
+        const response = await apiFetch(resolveHalUrl(link.href), {
+            method: link.method,
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Player-Id': CURRENT_USER_ID,
+                'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify({ newCaptainId })
+        });
+
+        if (!response.ok) {
+            return {
+                ok: false,
+                status: response.status,
+                message: await readResponseError(response)
+            };
+        }
+
+        await loadRoster();
+        return { ok: true, status: response.status };
+    } catch (error) {
+        return { ok: false, status: null, message: error.message || 'Network error.' };
     }
 }
 
@@ -695,7 +802,7 @@ function renderMatchResult(data) {
     `;
 }
 
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && document.getElementById('user-select')) {
     document.addEventListener('DOMContentLoaded', () => {
         prewarmCloudServices();
         fetchRiotCatalog();

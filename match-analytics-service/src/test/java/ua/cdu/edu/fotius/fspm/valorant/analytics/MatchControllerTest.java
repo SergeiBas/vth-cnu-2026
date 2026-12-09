@@ -3,6 +3,7 @@ package ua.cdu.edu.fotius.fspm.valorant.analytics;
 import ua.cdu.edu.fotius.fspm.valorant.analytics.infrastructure.client.RankCalculatorClient;
 import ua.cdu.edu.fotius.fspm.valorant.analytics.infrastructure.client.RosterServiceClient;
 import ua.cdu.edu.fotius.fspm.valorant.analytics.infrastructure.rest.MatchController;
+import ua.cdu.edu.fotius.fspm.valorant.analytics.infrastructure.rest.HealthController;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.client.HttpClient;
@@ -38,6 +39,18 @@ class MatchControllerTest {
     @MockBean(RosterServiceClient.class)
     RosterServiceClient mockRosterServiceClient() {
         return Mockito.mock(RosterServiceClient.class);
+    }
+
+    @Test
+    @DisplayName("WHEN health is requested THEN 200 UP confirms PostgreSQL is reachable")
+    void testHealthEndpointReturns200WhenDatabaseIsAvailable() {
+        var response = client.toBlocking().exchange(
+            HttpRequest.GET("/api/v1/health"),
+            HealthController.HealthResponse.class
+        );
+
+        assertEquals(HttpStatus.OK, response.getStatus());
+        assertEquals("UP", response.body().status());
     }
 
     @Test
@@ -111,7 +124,7 @@ class MatchControllerTest {
     }
 
     @Test
-    @DisplayName("GIVEN archive fails (non-409) WHEN match submitted THEN 400 Bad Request")
+    @DisplayName("GIVEN archive fails (non-409) WHEN match submitted THEN 502 Bad Gateway")
     void testMatchSubmissionArchiveFailureReturns400() {
         Mockito.when(rankCalculatorClient.calculateRating(any()))
                 .thenReturn(new RankCalculatorClient.RankCalculationResponse(25, "PROMOTED"));
@@ -127,11 +140,11 @@ class MatchControllerTest {
             .header("Authorization", "Bearer jwt-token-for-ProGamer#EUW");
         var ex = assertThrows(HttpClientResponseException.class,
                 () -> client.toBlocking().exchange(req, MatchController.MatchSubmissionResponse.class));
-        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+        assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatus());
     }
 
     @Test
-    @DisplayName("GIVEN roster service throws exception WHEN match submitted THEN 400 Bad Request (fail-fast)")
+    @DisplayName("GIVEN roster service throws exception WHEN match submitted THEN 502 Bad Gateway without internal detail")
     void testMatchSubmissionRosterServiceThrowsReturns400() {
         Mockito.when(rosterServiceClient.getRoster(anyString(), anyString()))
                 .thenThrow(new RuntimeException("Roster service unavailable"));
@@ -142,7 +155,51 @@ class MatchControllerTest {
             .header("Authorization", "Bearer jwt-token-for-ProGamer#EUW");
         var ex = assertThrows(HttpClientResponseException.class,
                 () -> client.toBlocking().exchange(req, MatchController.MatchSubmissionResponse.class));
-        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+        assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatus());
+        var error = ex.getResponse().getBody(MatchController.ErrorResponse.class).orElseThrow();
+        assertEquals("UPSTREAM_FAILURE", error.code());
+        assertFalse(error.message().contains("Roster service unavailable"));
+    }
+
+    @Test
+    @DisplayName("GIVEN invalid token WHEN roster verification rejects it THEN 401 is preserved")
+    void testInvalidTokenReturns401() {
+        Mockito.when(rosterServiceClient.getRoster(anyString(), anyString()))
+            .thenThrow(new HttpClientResponseException("Invalid token",
+                io.micronaut.http.HttpResponse.status(HttpStatus.UNAUTHORIZED)));
+
+        var req = HttpRequest.POST("/api/v1/matches/submit",
+            new MatchController.MatchSubmissionRequest("r-101", "p-001", "Ascent", true, 5, 22, 12, 5, 310, false))
+            .header("Authorization", "Bearer invalid-token");
+        var ex = assertThrows(HttpClientResponseException.class,
+            () -> client.toBlocking().exchange(req, MatchController.MatchSubmissionResponse.class));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, ex.getStatus());
+        assertEquals("UNAUTHORIZED", ex.getResponse().getBody(MatchController.ErrorResponse.class)
+            .orElseThrow().code());
+        Mockito.verifyNoInteractions(rankCalculatorClient);
+    }
+
+    @Test
+    @DisplayName("GIVEN non-captain WHEN roster archive rejects submission THEN 403 is preserved")
+    void testNonCaptainReturns403() {
+        Mockito.when(rankCalculatorClient.calculateRating(any()))
+            .thenReturn(new RankCalculatorClient.RankCalculationResponse(25, "PROMOTED"));
+        Mockito.when(rosterServiceClient.getRoster(anyString(), anyString()))
+            .thenReturn(new RosterServiceClient.RosterResponse("r-101", "p-001", "Ascent", "LOCKED", null, null));
+        Mockito.doThrow(new HttpClientResponseException("Forbidden",
+            io.micronaut.http.HttpResponse.status(HttpStatus.FORBIDDEN)))
+            .when(rosterServiceClient).archiveRoster(anyString(), anyString());
+
+        var req = HttpRequest.POST("/api/v1/matches/submit",
+            new MatchController.MatchSubmissionRequest("r-101", "p-002", "Ascent", true, 5, 22, 12, 5, 310, false))
+            .header("Authorization", "Bearer jwt-token-for-Tactician#UA");
+        var ex = assertThrows(HttpClientResponseException.class,
+            () -> client.toBlocking().exchange(req, MatchController.MatchSubmissionResponse.class));
+
+        assertEquals(HttpStatus.FORBIDDEN, ex.getStatus());
+        assertEquals("FORBIDDEN", ex.getResponse().getBody(MatchController.ErrorResponse.class)
+            .orElseThrow().code());
     }
 
     @Test

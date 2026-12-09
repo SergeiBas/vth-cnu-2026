@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import ua.cdu.edu.fotius.fspm.valorant.roster.infrastructure.rest.HealthController;
 import ua.cdu.edu.fotius.fspm.valorant.roster.infrastructure.rest.RosterController;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -74,6 +75,18 @@ class RosterControllerTest {
             handle.createUpdate("DELETE FROM roster_members WHERE roster_id = '" + TEST_ROSTER_ID + "'").execute();
             handle.createUpdate("DELETE FROM rosters WHERE id = '" + TEST_ROSTER_ID + "'").execute();
         });
+    }
+
+    @Test
+    @DisplayName("WHEN health is requested without authentication THEN 200 UP confirms PostgreSQL is reachable")
+    void testHealthEndpointReturns200WhenDatabaseIsAvailable() {
+        var response = client.toBlocking().exchange(
+            HttpRequest.GET("/api/v1/health"),
+            HealthController.HealthResponse.class
+        );
+
+        assertEquals(HttpStatus.OK, response.getStatus());
+        assertEquals("UP", response.body().status());
     }
 
     @Nested
@@ -319,6 +332,95 @@ class RosterControllerTest {
                 .header("Authorization", "Bearer " + token);
             var transferRes = client.toBlocking().exchange(transferReq);
             assertEquals(HttpStatus.OK, transferRes.getStatus());
+        }
+
+        @Test
+        @DisplayName("WHEN transferring captaincy to self THEN 400 Bad Request is returned")
+        void testTransferCaptainToSelfReturns400() throws Exception {
+            String token = authToken();
+            var transferReq = transferCaptainRequest(TEST_ROSTER_ID, "p-001", "p-001", token);
+
+            var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(transferReq, String.class));
+
+            assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+            assertErrorBodyContains(ex, "SELF_CAPTAIN_TRANSFER");
+        }
+
+        @Test
+        @DisplayName("WHEN non-captain transfers captaincy THEN 403 Forbidden is returned")
+        void testTransferCaptainByNonCaptainReturns403() throws Exception {
+            String token = authToken();
+            var transferReq = transferCaptainRequest(TEST_ROSTER_ID, "p-002", "p-001", token);
+
+            var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(transferReq, String.class));
+
+            assertEquals(HttpStatus.FORBIDDEN, ex.getStatus());
+            assertErrorBodyContains(ex, "FORBIDDEN_NOT_CAPTAIN");
+        }
+
+        @Test
+        @DisplayName("WHEN new captain is not a roster member THEN 404 Not Found is returned")
+        void testTransferCaptainToNonMemberReturns404() throws Exception {
+            String token = authToken();
+            var transferReq = transferCaptainRequest(TEST_ROSTER_ID, "p-001", "p-999", token);
+
+            var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(transferReq, String.class));
+
+            assertEquals(HttpStatus.NOT_FOUND, ex.getStatus());
+            assertErrorBodyContains(ex, "NOT_FOUND_MEMBER");
+        }
+
+        @Test
+        @DisplayName("WHEN transferring captaincy on a LOCKED roster THEN 409 Conflict is returned")
+        void testTransferCaptainOnLockedRosterReturns409() throws Exception {
+            String token = authToken();
+            jdbi.useHandle(handle -> handle.createUpdate(
+                "UPDATE rosters SET status = 'LOCKED' WHERE id = :id"
+            ).bind("id", TEST_ROSTER_ID).execute());
+
+            var transferReq = transferCaptainRequest(TEST_ROSTER_ID, "p-001", "p-002", token);
+            var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(transferReq, String.class));
+
+            assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+            assertErrorBodyContains(ex, "ROSTER_NOT_IN_DRAFT");
+        }
+
+        @Test
+        @DisplayName("WHEN transferring captaincy on an ARCHIVED roster THEN 409 Conflict is returned")
+        void testTransferCaptainOnArchivedRosterReturns409() throws Exception {
+            String token = authToken();
+            jdbi.useHandle(handle -> handle.createUpdate(
+                "UPDATE rosters SET status = 'ARCHIVED' WHERE id = :id"
+            ).bind("id", TEST_ROSTER_ID).execute());
+            var transferReq = transferCaptainRequest(TEST_ROSTER_ID, "p-001", "p-002", token);
+
+            var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(transferReq, String.class));
+
+            assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+            assertErrorBodyContains(ex, "ROSTER_NOT_IN_DRAFT");
+        }
+
+        private HttpRequest<?> transferCaptainRequest(String rosterId, String actorId,
+                                                       String newCaptainId, String token) {
+            return HttpRequest.PUT("/api/v1/rosters/" + rosterId + "/captain",
+                    new RosterController.TransferCaptainRequest(newCaptainId))
+                .header("X-Player-Id", actorId)
+                .header("Authorization", "Bearer " + token);
+        }
+
+        private void assertErrorBodyContains(HttpClientResponseException ex, String code) {
+            RosterController.ErrorDto body = ex.getResponse()
+                .getBody(RosterController.ErrorDto.class)
+                .orElseThrow(() -> new AssertionError("Expected ErrorDto response"));
+            assertEquals(code, body.code());
+            assertNotNull(body.message());
+            assertFalse(body.message().contains("Exception"));
+            assertFalse(body.message().contains(" at "));
         }
 
         @Test

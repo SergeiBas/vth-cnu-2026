@@ -13,6 +13,26 @@ servers:
     description: Rank Calculator Service (Stateless Internal Engine)
 
 paths:
+  /api/v1/health:
+    get:
+      summary: Check microservice and database availability
+      operationId: getHealth
+      tags: [Observability]
+      security: []
+      responses:
+        '200':
+          description: Service is available (and PostgreSQL is reachable when used)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Service dependency is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
   /api/v1/auth/login:
     post:
       summary: Authenticate player and issue JWT token
@@ -276,6 +296,48 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MatchSubmissionResponse'
+        '400':
+          description: Roster is missing or is not LOCKED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDto'
+        '401':
+          description: Missing or invalid Bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDto'
+        '403':
+          description: Caller is not allowed to submit a result for this roster
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDto'
+        '409':
+          description: Match has already been submitted for this roster
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDto'
+        '500':
+          description: Match could not be persisted after roster archival
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDto'
+        '502':
+          description: A dependent service returned an invalid or unsuccessful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDto'
+        '503':
+          description: A dependent service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDto'
 
   /api/v1/matches/history/{playerId}:
     get:
@@ -315,6 +377,14 @@ components:
       bearerFormat: JWT
 
   schemas:
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [UP, DOWN]
+
     LoginRequest:
       type: object
       required: [playerTag, pin]

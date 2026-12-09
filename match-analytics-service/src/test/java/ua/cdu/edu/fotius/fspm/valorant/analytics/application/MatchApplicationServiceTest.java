@@ -1,7 +1,5 @@
 package ua.cdu.edu.fotius.fspm.valorant.analytics.application;
 
-import io.micronaut.http.HttpStatus;
-import io.micronaut.http.exceptions.HttpStatusException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -66,10 +64,10 @@ class MatchApplicationServiceTest {
     void rejectsDraftRoster() {
         when(rosterClient.getRoster(ROSTER_ID, TOKEN)).thenReturn(roster("DRAFT"));
 
-        HttpStatusException error = assertThrows(HttpStatusException.class,
+        MatchSubmissionException error = assertThrows(MatchSubmissionException.class,
             () -> service.submit(submission(), TOKEN));
 
-        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertEquals(MatchSubmissionException.Code.ROSTER_NOT_LOCKED, error.code());
         verifyNoInteractions(rankClient, matchRepository);
         verify(rosterClient, never()).archiveRoster(ROSTER_ID, TOKEN);
     }
@@ -79,10 +77,10 @@ class MatchApplicationServiceTest {
     void rejectsAlreadyArchivedRoster() {
         when(rosterClient.getRoster(ROSTER_ID, TOKEN)).thenReturn(roster("ARCHIVED"));
 
-        HttpStatusException error = assertThrows(HttpStatusException.class,
+        MatchSubmissionException error = assertThrows(MatchSubmissionException.class,
             () -> service.submit(submission(), TOKEN));
 
-        assertEquals(HttpStatus.CONFLICT, error.getStatus());
+        assertEquals(MatchSubmissionException.Code.MATCH_ALREADY_SUBMITTED, error.code());
         verifyNoInteractions(rankClient, matchRepository);
         verify(rosterClient, never()).archiveRoster(ROSTER_ID, TOKEN);
     }
@@ -96,10 +94,10 @@ class MatchApplicationServiceTest {
         org.mockito.Mockito.doThrow(new IllegalStateException("database unavailable"))
             .when(matchRepository).save(any(Match.class));
 
-        HttpStatusException error = assertThrows(HttpStatusException.class,
+        MatchSubmissionException error = assertThrows(MatchSubmissionException.class,
             () -> service.submit(submission(), TOKEN));
 
-        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, error.getStatus());
+        assertEquals(MatchSubmissionException.Code.PERSISTENCE_FAILURE, error.code());
         verify(rosterClient).archiveRoster(ROSTER_ID, TOKEN);
         verify(rosterClient).unarchiveRoster(ROSTER_ID, TOKEN);
     }
